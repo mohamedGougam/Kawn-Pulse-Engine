@@ -11,6 +11,7 @@ from app.config import settings
 from app.connectors.base import NormalizedRawItem
 from app.services.outlet_registry import outlet_for_article_url
 from app.utils.date_utils import parse_datetime
+from app.utils.http_client import use_http_client
 from app.utils.http_errors import ConnectorUnavailable, scrub
 from app.utils.text_utils import normalize_ws, significant_tokens
 
@@ -143,7 +144,7 @@ class GdeltConnector:
             "sort": "datedesc",
             "timespan": settings.gdelt_timespan,
         }
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with use_http_client(timeout=12.0) as client:
             try:
                 resp = await client.get(_URL, params=params, headers={"User-Agent": settings.reddit_user_agent})
                 resp.raise_for_status()

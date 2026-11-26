@@ -17,8 +17,10 @@ class TopicRepository:
         return res.scalar_one_or_none()
 
     async def get_by_query(self, session: AsyncSession, query: str) -> Topic | None:
-        res = await session.execute(select(Topic).where(Topic.query == query))
-        return res.scalar_one_or_none()
+        res = await session.execute(
+            select(Topic).where(Topic.query == query).order_by(Topic.updated_at.desc()).limit(1)
+        )
+        return res.scalars().first()
 
     async def get_by_ids(self, session: AsyncSession, topic_ids: list[str]) -> list[Topic]:
         """All the topics in ONE query (the callers used to run one per id)."""

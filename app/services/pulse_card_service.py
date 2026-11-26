@@ -4,6 +4,7 @@ import random
 from dataclasses import dataclass
 
 from app.services.ai_service import AIService
+from app.services.category_service import CATEGORY_OTHER, category_for_source
 from app.services.outlet_registry import news_outlet_names
 from app.services.normalization_service import NormalizedItem
 from app.utils.text_utils import (
@@ -34,17 +35,24 @@ _NEWS_OUTLET_NAMES = news_outlet_names()
 def connector_family_for_source(source: str) -> str:
     """Collapses a real outlet display name (BBC, CNN, Al Jazeera, ...) back
     to the shared "News" connector identity for grouping/capping purposes
-    only (per-source item caps, round-robin card selection). Without this,
-    splitting one connector's output across several display names would let
-    it claim several caps' worth of items / round-robin slots instead of
-    one, crowding out lower-volume connectors like Reddit or YouTube.
-    display_label_for_source (below) still uses the real, un-collapsed name
-    for what the user actually sees on each card."""
-    return "News" if source.lower() in _NEWS_OUTLET_NAMES else source
+    only (per-source item caps, round-robin card selection). Substack and
+    Medium share the dedicated "Newsletter" connector family."""
+    low = source.lower()
+    if low in {"substack", "medium"}:
+        return "Newsletter"
+    return "News" if low in _NEWS_OUTLET_NAMES else source
 
 
 def display_label_for_source(source: str) -> str:
     src_lower = source.lower()
+    if src_lower == "substack":
+        return "Substack newsletter"
+    if src_lower == "medium":
+        return "Medium article"
+    if src_lower == "devto":
+        return "DEV article"
+    if src_lower == "hashnode":
+        return "Hashnode article"
     if src_lower in _NEWS_OUTLET_NAMES:
         return "News quote" if src_lower == "news" else f"{source} quote"
     elif src_lower == "youtube":
@@ -55,8 +63,42 @@ def display_label_for_source(source: str) -> str:
         return "Bluesky post"
     elif src_lower == "hackernews":
         return "HN discussion"
+    elif src_lower == "mastodon":
+        return "Mastodon post"
+    elif src_lower == "lemmy":
+        return "Lemmy discussion"
+    elif src_lower == "peertube":
+        return "PeerTube video"
+    elif src_lower == "lobsters":
+        return "Lobsters thread"
+    elif src_lower == "discourse":
+        return "Forum discussion"
+    elif src_lower == "producthunt":
+        return "Product Hunt"
     else:
         return f"{source} reaction"
+
+
+def _interleave_bucket_by_outlet(bucket: list[tuple[int, NormalizedItem]], rnd: random.Random) -> list[tuple[int, NormalizedItem]]:
+    """Spread items across distinct outlets inside a multi-outlet family (e.g. News)."""
+    by_outlet: dict[str, list[tuple[int, NormalizedItem]]] = {}
+    for entry in bucket:
+        by_outlet.setdefault(entry[1].source, []).append(entry)
+    if len(by_outlet) <= 1:
+        rnd.shuffle(bucket)
+        return bucket
+    for entries in by_outlet.values():
+        rnd.shuffle(entries)
+    outlets = list(by_outlet.keys())
+    rnd.shuffle(outlets)
+    ordered: list[tuple[int, NormalizedItem]] = []
+    idx = 0
+    while any(idx < len(by_outlet[o]) for o in outlets):
+        for o in outlets:
+            if idx < len(by_outlet[o]):
+                ordered.append(by_outlet[o][idx])
+        idx += 1
+    return ordered
 
 
 class PulseCardService:
@@ -71,30 +113,57 @@ class PulseCardService:
         rnd = random.Random(abs(hash(topic)) % (2**32))
 
         # Group items by connector family (real outlet names all collapse
-        # back to "News" here — see connector_family_for_source), shuffled
-        # within each group.
+        # back to "News" here), interleaving outlets inside multi-outlet buckets.
         by_source: dict[str, list[tuple[int, NormalizedItem]]] = {}
         for idx, it in enumerate(items):
             by_source.setdefault(connector_family_for_source(it.source), []).append((idx, it))
-        for src in by_source:
-            rnd.shuffle(by_source[src])
+        for src in list(by_source):
+            by_source[src] = _interleave_bucket_by_outlet(by_source[src], rnd)
 
-        # Round-robin pick across sources until max_cards reached.
-        ordered_sources = sorted(by_source.keys(), key=lambda s: -len(by_source[s]))
+        # Keep "other" sources (e.g. Wikipedia editor talk pages) capped so they
+        # don't crowd out social media and newsletter cards; overflow can fill later
+        # only if primary sources fall short.
+        primary_sources = [s for s in by_source if category_for_source(s) != CATEGORY_OTHER]
+        other_sources = [s for s in by_source if category_for_source(s) == CATEGORY_OTHER]
+        primary_sources.sort(key=lambda s: -len(by_source[s]))
+        other_sources.sort(key=lambda s: -len(by_source[s]))
+
         picked: list[tuple[int, NormalizedItem]] = []
-        cursors = {s: 0 for s in ordered_sources}
+        overpick = max_cards * 3
 
-        while len(picked) < max_cards * 2:  # over-pick; quality filter may drop some
-            progressed = False
-            for src in ordered_sources:
-                if cursors[src] < len(by_source[src]):
-                    picked.append(by_source[src][cursors[src]])
-                    cursors[src] += 1
-                    progressed = True
-                    if len(picked) >= max_cards * 2:
-                        break
-            if not progressed:
-                break
+        def _round_robin(sources: list[str], target_len: int, *, per_source_limit: int | None = None) -> None:
+            if not sources:
+                return
+            cursors = {s: 0 for s in sources}
+            while len(picked) < target_len:
+                progressed = False
+                for src in sources:
+                    cap = len(by_source[src]) if per_source_limit is None else min(len(by_source[src]), per_source_limit)
+                    if cursors[src] < cap:
+                        picked.append(by_source[src][cursors[src]])
+                        cursors[src] += 1
+                        progressed = True
+                        if len(picked) >= target_len:
+                            break
+                if not progressed:
+                    break
+
+        if primary_sources:
+            _round_robin(primary_sources, overpick)
+            # Allow a small number of "other" (e.g. Wikipedia) cards up front,
+            # and keep the rest as fallback only if primary sources had fewer items.
+            _round_robin(other_sources, overpick, per_source_limit=max(2, max_cards // 10))
+            if len(picked) < max_cards:
+                already = {idx for idx, _ in picked}
+                for src in other_sources:
+                    for pair in by_source[src]:
+                        if pair[0] not in already:
+                            picked.append(pair)
+                            already.add(pair[0])
+                            if len(picked) >= overpick:
+                                break
+        else:
+            _round_robin(other_sources, overpick)
 
         if not picked:
             return []

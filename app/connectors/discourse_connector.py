@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import re
 import urllib.parse
-
-import httpx
 
 from app.config import settings
 from app.connectors.base import NormalizedRawItem
 from app.utils.date_utils import parse_datetime
+from app.utils.http_client import use_http_client
 from app.utils.text_utils import normalize_ws
 
 
@@ -32,10 +32,11 @@ class DiscourseConnector:
 
     async def fetch(self, topic: str, *, limit: int, language: str | None = None) -> list[NormalizedRawItem]:
         instance = settings.discourse_instance_url.rstrip("/")
-        q = urllib.parse.quote_plus(topic)
+        cleaned = normalize_ws(re.sub(r"[()\[\]{}\"-]+", " ", topic or "")) or topic
+        q = urllib.parse.quote_plus(f"{cleaned} order:latest")
         url = f"{instance}/search.json?q={q}"
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with use_http_client(timeout=12.0) as client:
             resp = await client.get(url, headers={"User-Agent": settings.reddit_user_agent})
             resp.raise_for_status()
             data = resp.json()

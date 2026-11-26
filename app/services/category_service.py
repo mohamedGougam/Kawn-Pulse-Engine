@@ -28,9 +28,11 @@ _SOCIAL_SOURCES = {
     "reddit", "bluesky", "mastodon", "lemmy", "youtube", "peertube",
     "hackernews", "lobsters", "discourse", "producthunt",
 }
-# Editorial publications: every curated outlet (BBC, Le Monde, ...), the generic
-# "News" source (RSS / GDELT), and blogging platforms.
-_NEWSLETTER_SOURCES = {"news", "devto", "hashnode"} | {n.lower() for n in OUTLET_SCOPES}
+# Editorial publications: every curated outlet (BBC, Le Monde, Substack, Medium, ...),
+# the generic "News" source (RSS / GDELT), and blogging platforms.
+_NEWSLETTER_SOURCES = {
+    "news", "devto", "hashnode", "substack", "medium", "beehiiv", "ghost", "newsletter",
+} | {n.lower() for n in OUTLET_SCOPES}
 
 
 def category_for_source(source: str | None) -> str:

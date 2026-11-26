@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import re
 
-import httpx
-
 from app.config import settings
 from app.connectors.base import NormalizedRawItem
 from app.utils.date_utils import parse_datetime
+from app.utils.http_client import use_http_client
 from app.utils.text_utils import normalize_ws
 
 _NON_SLUG_CHARS_RE = re.compile(r"[^a-z0-9]+")
@@ -60,7 +59,7 @@ class HashnodeConnector:
             "variables": {"slug": slug, "first": min(limit, 20)},
         }
 
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+        async with use_http_client(timeout=12.0, follow_redirects=True) as client:
             resp = await client.post(
                 self.ENDPOINT,
                 json=payload,

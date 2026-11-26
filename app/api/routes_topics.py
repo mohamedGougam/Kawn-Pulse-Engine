@@ -20,7 +20,14 @@ from app.models.schemas import (
     TopicSummary as TopicSummarySchema,
 )
 from app.repositories.pulse_card_repository import PulseCardRepository
-from app.services.category_service import annotate_and_filter
+from app.services.category_service import (
+    CATEGORY_NEWSLETTER,
+    CATEGORY_OTHER,
+    CATEGORY_SOCIAL,
+    TAB_ALL,
+    annotate_and_filter,
+    normalize_tab,
+)
 from app.services.feed_diversity import mix_feed
 from app.services.outlet_registry import filter_visible_cards
 from app.repositories.topic_repository import TopicRepository
@@ -107,7 +114,7 @@ _last_live_language: dict[str, str | None] = {}
 async def _search_response(
     session: AsyncSession, req: SearchRequest, topic: TopicDB, summary: TopicSummaryDB, meta: dict
 ) -> SearchResponse:
-    cards_db = await card_repo.list_for_topic(session, topic.id, page=1, page_size=50)
+    cards_db = await card_repo.list_for_topic(session, topic.id, page=1, page_size=60)
     cards = [
         PulseCardSchema(
             id=c.id,
@@ -377,6 +384,52 @@ async def Backgroundrefresh(query: str):
     await aggregation.refresh_in_background(query)
 
 
+def _balance_explore_cards_per_topic(cards: list[PulseCardSchema], tab: str) -> list[PulseCardSchema]:
+    """Keep a rich, balanced set of cards per topic in Explore.
+
+    Without per-category quotas on tab=="all", high-volume sources (News,
+    Wikipedia) take every per-topic slot and leave Social media / Newsletters
+    with only a handful of cards across the whole feed.
+    """
+    by_topic: dict[str, list[PulseCardSchema]] = {}
+    for c in cards:
+        by_topic.setdefault(c.topic, []).append(c)
+
+    selected: list[PulseCardSchema] = []
+    if tab != TAB_ALL:
+        for topic_cards in by_topic.values():
+            selected.extend(topic_cards[:12])
+        return selected
+
+    for topic_cards in by_topic.values():
+        newsletters = [c for c in topic_cards if c.category == CATEGORY_NEWSLETTER]
+        socials = [c for c in topic_cards if c.category == CATEGORY_SOCIAL]
+        others = [c for c in topic_cards if c.category == CATEGORY_OTHER]
+
+        picked: list[PulseCardSchema] = []
+        picked.extend(newsletters[:6])
+        picked.extend(socials[:6])
+        picked.extend(others[:2])
+
+        # If one category was sparse on this topic, let remaining newsletter/social
+        # cards fill up to 14 cards so Explore stays abundant.
+        if len(picked) < 14:
+            picked_ids = {id(x) for x in picked}
+            for pool in (socials[6:], newsletters[6:], others[2:]):
+                for item in pool:
+                    if id(item) in picked_ids:
+                        continue
+                    picked.append(item)
+                    picked_ids.add(id(item))
+                    if len(picked) >= 14:
+                        break
+                if len(picked) >= 14:
+                    break
+        selected.extend(picked)
+
+    return selected
+
+
 @router.get("/explore-feed", response_model=list[PulseCardSchema])
 async def Getexplorefeed(
     background_tasks: BackgroundTasks,
@@ -399,7 +452,9 @@ async def Getexplorefeed(
     topic_map = {t.id: t.query for t in topics_db}
     topic_ids = list(topic_map.keys())
 
-    cards_db = await card_repo.Listcardsformultipletopics(session, topic_ids, limit_per_topic=8)
+    # Pull enough cards per topic so category filtering & per-category quotas
+    # both have deep pools without issuing extra queries.
+    cards_db = await card_repo.Listcardsformultipletopics(session, topic_ids, limit_per_topic=32)
 
     # A subject with no cards at all is "cold" (same rule as the old per-subject
     # count == 0 check, derived from the query above instead of N more queries).
@@ -418,7 +473,7 @@ async def Getexplorefeed(
         async def _preview(sub: str):
             async with sem:
                 try:
-                    return await aggregation.build_cache_preview_cards(sub, max_cards=8)
+                    return await aggregation.build_cache_preview_cards(sub, max_cards=16)
                 except Exception:
                     return []
 
@@ -468,8 +523,8 @@ async def Getexplorefeed(
     results.extend(preview_results)
     results = filter_visible_cards(results, country)
     results = annotate_and_filter(results, country, category)
-    # Mix AFTER the tab filter so every tab is varied on its own, not just "All".
-    # Replaces a plain random.shuffle, which let one source fill the feed.
+    results = _balance_explore_cards_per_topic(results, normalize_tab(category))
+    # Mix AFTER the tab filter and per-topic balance so every tab is varied.
     return mix_feed(results)
 
 

@@ -1,17 +1,23 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import urllib.parse
 
 import feedparser
-import httpx
 
 from app.config import settings
 from app.connectors.base import NormalizedRawItem
 from app.services import connector_health
-from app.services.outlet_registry import outlet_name_for_feed_url, regional_outlet_feeds
+from app.services.outlet_registry import (
+    canonical_outlet_name,
+    outlet_for_article_url,
+    outlet_name_for_feed_url,
+    regional_outlet_feeds,
+)
 from app.utils.date_utils import parse_datetime
+from app.utils.http_client import is_http_client_patched, use_http_client
 from app.utils.http_errors import BAD_RESPONSE, ErrorInfo, describe_error
 from app.utils.text_utils import normalize_ws, topic_matches
 
@@ -66,18 +72,28 @@ def _outlet_name_for_feed_url(feed_url: str) -> str | None:
     return None
 
 
-def _interleave(batches: list[list], limit: int) -> list:
-    """Round-robin across feeds, then truncate.
+# In-memory cache for static section RSS feeds (BBC, CNN, NYT, regional outlets).
+# These feeds do not depend on the search query, so caching their parsed entries
+# avoids re-downloading and re-parsing ~12 XML feeds on every topic refresh.
+_static_feed_cache: dict[str, tuple[float, list[dict]]] = {}
 
-    Concatenating in feed order and cutting at `limit` meant the first feed (the
-    Google News search, with up to ~100 entries) filled the whole allowance and
-    every outlet feed after it - BBC, CNN, Le Monde, France24... - was cut off.
-    """
+
+def reset_feed_cache() -> None:
+    """Test helper."""
+    _static_feed_cache.clear()
+
+
+def _interleave(batches: list[list], limit: int) -> list:
+    """Round-robin across feeds, then truncate, capping single-feed dominance."""
     out: list = []
+    # Don't let one high-volume feed (e.g. Reuters-scoped search) fill >60%
+    # when other feeds also contributed items.
+    non_empty = sum(1 for b in batches if b)
+    per_batch_cap = max(8, (limit * 2) // 3) if non_empty > 1 else limit
     i = 0
-    while len(out) < limit and any(i < len(b) for b in batches):
+    while len(out) < limit and any(i < min(len(b), per_batch_cap) for b in batches):
         for b in batches:
-            if i < len(b):
+            if i < min(len(b), per_batch_cap):
                 out.append(b[i])
                 if len(out) >= limit:
                     break
@@ -93,6 +109,7 @@ class NewsRssConnector:
 
     async def fetch(self, topic: str, *, limit: int, language: str | None = None) -> list[NormalizedRawItem]:
         hl, gl = _LANG_REGION.get((language or "").lower(), (None, None))
+        clean_topic = normalize_ws(re.sub(r"[()\[\]{}\"]+", " ", topic or "")) or topic
 
         # Query-templated feeds: Google News search + the Reuters workaround
         # (Reuters has published no public RSS since 2020, so this scopes a
@@ -103,7 +120,7 @@ class NewsRssConnector:
 
         fetch_jobs: list[tuple[str, bool]] = []
         for tpl in templated_feeds:
-            url = tpl.format(query=urllib.parse.quote_plus(topic))
+            url = tpl.format(query=urllib.parse.quote_plus(clean_topic))
             if hl and gl and "news.google.com" in url and "hl=" not in url:
                 sep = "&" if "?" in url else "?"
                 url = f"{url}{sep}hl={hl}&gl={gl}&ceid={gl}:{hl}"
@@ -122,14 +139,7 @@ class NewsRssConnector:
         for url in fixed_urls:
             fetch_jobs.append((url, True))
 
-        # Fetch every feed concurrently rather than one at a time. With up
-        # to 6 feed URLs here, awaiting them sequentially inside the shared
-        # per-connector timeout (connector_timeout_seconds, currently 3s)
-        # meant only the first feed or two ever had a real chance to finish
-        # before the whole connector got cancelled -- firing them all at
-        # once lets every feed race the same budget independently instead
-        # of queueing behind each other.
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+        async with use_http_client(timeout=15.0, follow_redirects=True) as client:
             tasks = [
                 asyncio.create_task(self._fetch_feed(client, url, topic, language, require_match=require_match))
                 for url, require_match in fetch_jobs
@@ -146,80 +156,108 @@ class NewsRssConnector:
 
     async def _fetch_feed(
         self,
-        client: httpx.AsyncClient,
+        client,
         url: str,
         topic: str,
         language: str | None,
         *,
         require_match: bool,
     ) -> list[NormalizedRawItem]:
-        # Resolve the actual publisher from the feed URL itself where we
-        # can (fixed outlet feeds, plus the Reuters-scoped Google News
-        # workaround). Google News' own search feeds embed the originating
-        # publisher per-entry (<source>), so fall back to that when the
-        # feed URL itself doesn't identify a single outlet -- e.g. the
-        # generic query-templated Google News search covers many
-        # publishers at once and has nothing to key off of otherwise.
         feed_outlet_name = _outlet_name_for_feed_url(url)
-
-        # Each feed reports its own health, keyed by outlet name (or host for
-        # the generic search feeds), so a dead or moved feed URL shows up in
-        # /api/sources/health instead of just looking like "no matching
-        # news". The connector still returns [] for a failed feed: one bad
-        # feed must not fail the others.
         health_key = feed_outlet_name or (urllib.parse.urlparse(url).hostname or "news-feed")
         started = time.monotonic()
 
-        try:
-            resp = await client.get(url, headers={"User-Agent": settings.reddit_user_agent})
-            resp.raise_for_status()
-        except Exception as e:
-            connector_health.record_failure(health_key, describe_error(e), started)
-            return []
+        raw_entries: list[dict] | None = None
+        use_cache = (
+            require_match
+            and settings.news_static_feed_cache_ttl_seconds > 0
+            and not is_http_client_patched()
+        )
+        if use_cache:
+            cached = _static_feed_cache.get(url)
+            if cached and time.monotonic() < cached[0]:
+                raw_entries = cached[1]
 
-        # CPU-bound and synchronous: on the event loop, ~15 feeds parsed back to
-        # back froze every other connector (and the search's own timers).
-        parsed = await asyncio.to_thread(feedparser.parse, resp.text)
-        if not parsed.entries and not parsed.get("version"):
-            # HTTP 200 but not a feed: typically an HTML page served where the
-            # feed used to be, after the outlet moved or removed its RSS URL.
-            # feedparser sets `version` ("rss20", "atom10", ...) for any real
-            # feed, even an empty one, and leaves it blank for anything else;
-            # `bozo` is NOT a reliable signal (well-formed HTML isn't flagged).
-            connector_health.record_failure(
-                health_key,
-                ErrorInfo(BAD_RESPONSE, "response was not a valid RSS/Atom feed (no entries could be parsed)"),
-                started,
-            )
-            return []
+        if raw_entries is None:
+            try:
+                resp = await client.get(url, headers={"User-Agent": settings.reddit_user_agent})
+                resp.raise_for_status()
+            except Exception as e:
+                connector_health.record_failure(health_key, describe_error(e), started)
+                return []
+
+            ctype = (resp.headers.get("content-type") or "").lower()
+            body = resp.text or ""
+            if "text/html" in ctype and "<rss" not in body[:400].lower() and "<feed" not in body[:400].lower():
+                connector_health.record_failure(
+                    health_key,
+                    ErrorInfo(BAD_RESPONSE, "response was not a valid RSS/Atom feed (HTML returned)"),
+                    started,
+                )
+                return []
+
+            # CPU-bound and synchronous: on the event loop, ~15 feeds parsed back to
+            # back froze every other connector (and the search's own timers).
+            parsed = await asyncio.to_thread(feedparser.parse, body)
+            if not parsed.entries and not parsed.get("version"):
+                connector_health.record_failure(
+                    health_key,
+                    ErrorInfo(BAD_RESPONSE, "response was not a valid RSS/Atom feed (no entries could be parsed)"),
+                    started,
+                )
+                return []
+
+            raw_entries = []
+            for e in parsed.entries:
+                source_url = getattr(e, "link", None) or getattr(e, "id", None) or url
+                title = normalize_ws(getattr(e, "title", "") or "")
+                summary = normalize_ws(getattr(e, "summary", "") or "")
+                text = summary if summary else title
+                if not text:
+                    continue
+                entry_source = getattr(e, "source", None)
+                entry_outlet_name = normalize_ws(getattr(entry_source, "title", "") or "") if entry_source else ""
+                raw_entries.append({
+                    "source_url": source_url,
+                    "title": title,
+                    "text": text,
+                    "published_at": parse_datetime(getattr(e, "published", None) or getattr(e, "updated", None)),
+                    "author": getattr(e, "author", None) or None,
+                    "entry_outlet_name": entry_outlet_name,
+                })
+
+            if use_cache:
+                _static_feed_cache[url] = (
+                    time.monotonic() + settings.news_static_feed_cache_ttl_seconds,
+                    raw_entries,
+                )
 
         items: list[NormalizedRawItem] = []
-        for e in parsed.entries:
-            source_url = getattr(e, "link", None) or getattr(e, "id", None) or url
-            title = normalize_ws(getattr(e, "title", "") or "")
-            summary = normalize_ws(getattr(e, "summary", "") or "")
-            published_at = parse_datetime(getattr(e, "published", None) or getattr(e, "updated", None))
-
-            text = summary if summary else title
-            if not text:
-                continue
-
+        for e in raw_entries:
+            title = e["title"]
+            text = e["text"]
             if require_match and not (topic_matches(topic, text) or topic_matches(topic, title)):
                 continue
 
-            entry_source = getattr(e, "source", None)
-            entry_outlet_name = normalize_ws(getattr(entry_source, "title", "") or "") if entry_source else ""
-            outlet_name = (feed_outlet_name or entry_outlet_name or "News")[:40]
+            source_url = e["source_url"]
+            entry_outlet_name = e["entry_outlet_name"]
+            resolved_outlet = (
+                feed_outlet_name
+                or outlet_for_article_url(source_url)
+                or canonical_outlet_name(entry_outlet_name)
+            )
+            outlet_name = (resolved_outlet or "News")[:40]
+            author = e["author"] or (entry_outlet_name if not resolved_outlet and entry_outlet_name else None)
 
             items.append(
                 NormalizedRawItem(
                     source=outlet_name,
                     source_url=source_url,
                     topic=topic,
-                    author=(getattr(e, "author", None) or None),
+                    author=author,
                     title=title or None,
                     text=text or None,
-                    published_at=published_at,
+                    published_at=e["published_at"],
                     engagement_count=None,
                     language=(language or None),
                     external_id=None,

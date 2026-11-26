@@ -20,6 +20,7 @@ from app.connectors.mastodon_connector import MastodonConnector
 from app.connectors.mock_connector import MockConnector
 from app.connectors.gdelt_connector import GdeltConnector
 from app.connectors.news_connector import NewsRssConnector
+from app.connectors.newsletter_connector import NewsletterRssConnector
 from app.connectors.peertube_connector import PeerTubeConnector
 from app.connectors.producthunt_connector import ProductHuntConnector
 from app.connectors.reddit_stream_connector import RedditStreamConnector
@@ -55,6 +56,7 @@ from app.repositories.pulse_card_repository import PulseCardRepository
 from app.repositories.source_item_repository import SourceItemRepository
 from app.repositories.topic_repository import TopicRepository
 from app.services.ai_service import AIService
+from app.services.category_service import CATEGORY_OTHER, category_for_source
 from app.services.cleaning_service import CleaningService
 from app.services.normalization_service import NormalizationService, NormalizedItem
 from app.services.pulse_card_service import (
@@ -191,6 +193,7 @@ class AggregationService:
         self.reddit = RedditStreamConnector()
         self.youtube = YouTubeConnector()
         self.news = NewsRssConnector()
+        self.newsletter = NewsletterRssConnector()
         self.gdelt = GdeltConnector()
         self.hackernews = HackerNewsConnector()
         self.hashnode = HashnodeConnector()
@@ -227,6 +230,7 @@ class AggregationService:
             # -- heavy tier --
             (self.devto, "DevTo"),
             (self.news, "News"),
+            (self.newsletter, "Newsletter"),
             # News search across ~65 languages, for regional/non-English
             # coverage the fixed RSS outlets can't give. Spaced and cached
             # inside the connector (see gdelt_connector.py).
@@ -757,27 +761,44 @@ class AggregationService:
             return []
 
         # Same round-robin-across-sources shape as PulseCardService.build_cards,
-        # just without the AI sentiment pass — quote quality filtering reuses
-        # the same text_utils helpers so preview cards read the same as real
-        # ones, only the sentiment badge is a placeholder.
+        # capping "other" sources (e.g. Wikipedia) so social and newsletter cards
+        # stay well represented in previews.
         by_source: dict[str, list[NormalizedItem]] = {}
         for it in items:
             by_source.setdefault(connector_family_for_source(it.source), []).append(it)
 
-        ordered_sources = sorted(by_source.keys(), key=lambda s: -len(by_source[s]))
-        cursors = {s: 0 for s in ordered_sources}
+        primary_sources = sorted(
+            (s for s in by_source if category_for_source(s) != CATEGORY_OTHER),
+            key=lambda s: -len(by_source[s]),
+        )
+        other_sources = sorted(
+            (s for s in by_source if category_for_source(s) == CATEGORY_OTHER),
+            key=lambda s: -len(by_source[s]),
+        )
         picked: list[NormalizedItem] = []
-        while len(picked) < max_cards * 2:
-            progressed = False
-            for src in ordered_sources:
-                if cursors[src] < len(by_source[src]):
-                    picked.append(by_source[src][cursors[src]])
-                    cursors[src] += 1
-                    progressed = True
-                    if len(picked) >= max_cards * 2:
-                        break
-            if not progressed:
-                break
+
+        def _rr(sources: list[str], target_len: int, per_limit: int | None = None) -> None:
+            if not sources:
+                return
+            cursors = {s: 0 for s in sources}
+            while len(picked) < target_len:
+                progressed = False
+                for src in sources:
+                    cap = len(by_source[src]) if per_limit is None else min(len(by_source[src]), per_limit)
+                    if cursors[src] < cap:
+                        picked.append(by_source[src][cursors[src]])
+                        cursors[src] += 1
+                        progressed = True
+                        if len(picked) >= target_len:
+                            break
+                if not progressed:
+                    break
+
+        if primary_sources:
+            _rr(primary_sources, max_cards * 2)
+            _rr(other_sources, max_cards * 2, per_limit=max(2, max_cards // 8))
+        else:
+            _rr(other_sources, max_cards * 2)
 
         drafts: list[PreviewCard] = []
         for it in picked:
@@ -975,8 +996,7 @@ async def _upsert_summary(
         existing.themes_json = themes_json
         existing.updated_at = now
         session.add(existing)
-        await session.commit()
-        await session.refresh(existing)
+        await session.flush()
         return existing
 
     ts = TopicSummary(
@@ -991,8 +1011,7 @@ async def _upsert_summary(
         updated_at=now,
     )
     session.add(ts)
-    await session.commit()
-    await session.refresh(ts)
+    await session.flush()
     return ts
 
 

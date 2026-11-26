@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import urllib.parse
 
-import httpx
-
 from app.config import settings
 from app.connectors.base import NormalizedRawItem
 from app.utils.date_utils import parse_datetime
+from app.utils.http_client import use_http_client
 from app.utils.text_utils import normalize_ws, strip_html
 
 
@@ -44,7 +43,7 @@ class WikipediaConnector:
 
         # Wikimedia requires a descriptive User-Agent with contact info to prevent 403 Forbidden
         ua = f"{settings.reddit_user_agent} (https://kawn.app; contact@kawn.app)"
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with use_http_client(timeout=12.0) as client:
             resp = await client.get(url, headers={"User-Agent": ua})
             resp.raise_for_status()
             data = resp.json()
