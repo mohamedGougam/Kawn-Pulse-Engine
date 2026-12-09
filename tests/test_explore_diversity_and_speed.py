@@ -202,3 +202,45 @@ async def test_connector_fallbacks_for_devto_hn_lobsters_peertube_and_newsletter
     assert len(lob_items) == 1 and lob_items[0].source == "Lobsters"
     assert len(pt_items) == 1 and pt_items[0].source_url == "https://peertube.example/videos/watch/vid-1"
     assert len(nl_items) >= 1 and {i.source for i in nl_items} <= {"Substack", "Medium"}
+
+
+async def test_explore_and_bulk_cards_pagination(db):
+    from httpx import ASGITransport, AsyncClient
+    from unittest.mock import patch
+    from app.main import app
+    from app.models.db_models import PulseCard, Topic
+
+    subject = "Paginated Pulse Topic"
+    topic = Topic(query=subject)
+    db.add(topic)
+    await db.flush()
+
+    for i in range(18):
+        db.add(PulseCard(
+            topic_id=topic.id, source_item_id=f"s{i}", quote=f"Substack deep note {i}",
+            source="Substack", source_url=f"https://example.substack.com/{i}", display_label="Substack post",
+        ))
+    for i in range(12):
+        db.add(PulseCard(
+            topic_id=topic.id, source_item_id=f"m{i}", quote=f"Mastodon thread {i}",
+            source="Mastodon", source_url=f"https://mastodon.social/@user/{i}", display_label="Mastodon post",
+        ))
+    await db.commit()
+
+    with patch("app.config.settings.Discover_subjects", [subject]):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+            p1_all = (await client.get("/api/topics/explore-feed", params={"page": 1})).json()
+            p2_all = (await client.get("/api/topics/explore-feed", params={"page": 2})).json()
+            p1_news = (await client.get("/api/topics/explore-feed", params={"category": "newsletters", "page": 1})).json()
+            p2_news = (await client.get("/api/topics/explore-feed", params={"category": "newsletters", "page": 2})).json()
+            b1 = (await client.post("/api/topics/bulk-cards", json={"topic_ids": [topic.id], "page": 1, "limit_per_topic": 6})).json()
+            b2 = (await client.post("/api/topics/bulk-cards", json={"topic_ids": [topic.id], "page": 2, "limit_per_topic": 6})).json()
+
+    assert len(p1_all) == 14
+    assert len(p2_all) == 14
+    assert not ({c["id"] for c in p1_all} & {c["id"] for c in p2_all})
+    assert len(p1_news) == 12
+    assert len(p2_news) == 6
+    assert not ({c["id"] for c in p1_news} & {c["id"] for c in p2_news})
+    assert len(b1) == 6 and len(b2) == 6
+    assert not ({c["id"] for c in b1} & {c["id"] for c in b2})
