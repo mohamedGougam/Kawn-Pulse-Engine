@@ -70,28 +70,58 @@ def _get_vader():
     return _vader
 
 
+_FR_POS = {
+    "succès", "réussite", "progrès", "record", "victoire", "croissance", "innovation",
+    "positif", "excellent", "nouveau", "lancement", "accord", "paix", "amélioration",
+    "hausse", "opportunité", "partenariat", "soutien", "bravo", "bien",
+}
+_FR_NEG = {
+    "crise", "échec", "chute", "guerre", "conflit", "accident", "mort", "victime",
+    "attaque", "négatif", "grave", "risque", "baisse", "scandale", "menace", "protestation",
+    "grève", "tension", "sanction", "fermeture", "déficit", "catastrophe",
+}
+_AR_POS = {
+    "نجاح", "تقدم", "فوز", "نمو", "ابتكار", "إيجابي", "ممتاز", "جديد", "إطلاق",
+    "اتفاق", "سلام", "تحسن", "ارتفاع", "شراكة", "دعم", "تطوير", "إنجاز", "تعاون",
+}
+_AR_NEG = {
+    "أزمة", "فشل", "حرب", "صراع", "حادث", "وفاة", "ضحايا", "هجوم", "سلبي",
+    "خطير", "تراجع", "انخفاض", "فضيحة", "تهديد", "احتجاج", "عقوبات", "إغلاق", "كارثة",
+}
+
+
+def _simple_lexicon_score(text: str, pos_words: set[str], neg_words: set[str]) -> float:
+    import re
+    tokens = re.findall(r"[\w\u0600-\u06FF]+", text.lower())
+    if not tokens:
+        return 0.0
+    pos = sum(1 for tok in tokens if tok in pos_words)
+    neg = sum(1 for tok in tokens if tok in neg_words)
+    if pos == 0 and neg == 0:
+        return 0.0
+    return max(-1.0, min(1.0, (pos - neg) / max(1, pos + neg)))
+
+
 def lexicon_sentiment(text: str) -> SentimentResult:
-    """Real (if simple) sentiment for when the transformer model isn't installed.
-
-    The production build installs requirements.txt only - no torch/transformers
-    (they don't fit a 512 MB instance) - so the pipeline above is normally
-    None. This used to fall back to a *random* label seeded from hash(text),
-    which is why an obviously happy sentence could come out "Negative". VADER is
-    a small pure-Python lexicon scorer: no model download, a few MB of RAM.
-
-    It only understands English, so other languages are reported "neutral"
-    rather than guessed at. Anything whose compound score sits inside
-    +/- settings.sentiment_neutral_band is "neutral".
-    """
+    """Multilingual pure-Python sentiment scorer (English via VADER + Arabic/French lexicons)."""
     text = (text or "").strip()
-    if not text or detect_language(text) not in ("en", "und"):
+    if not text:
         return SentimentResult(label="neutral", score=0.5)
-    try:
-        compound = float(_get_vader().polarity_scores(text)["compound"])
-    except Exception:
+    lang = detect_language(text)
+    band = settings.sentiment_neutral_band
+
+    if lang == "ar":
+        compound = _simple_lexicon_score(text, _AR_POS, _AR_NEG)
+    elif lang == "fr":
+        compound = _simple_lexicon_score(text, _FR_POS, _FR_NEG)
+    elif lang in ("en", "und"):
+        try:
+            compound = float(_get_vader().polarity_scores(text)["compound"])
+        except Exception:
+            compound = 0.0
+    else:
         return SentimentResult(label="neutral", score=0.5)
 
-    band = settings.sentiment_neutral_band
     if compound >= band:
         return SentimentResult(label="positive", score=round(abs(compound), 3))
     if compound <= -band:

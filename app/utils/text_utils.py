@@ -8,6 +8,19 @@ from hashlib import sha256
 _WS_RE = re.compile(r"\s+")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]+\)", re.IGNORECASE)
+_MD_CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```|`([^`]+)`")
+_MD_HEADING_RE = re.compile(r"(?:^|\n)\s{0,3}#{1,6}\s+")
+_MD_BLOCKQUOTE_RE = re.compile(r"(?:^|\n)\s*>\s?")
+_MD_EMPH_RE = re.compile(r"(\*\*|__|\*|~~)")
+_MD_BULLET_RE = re.compile(r"(?:^|\n)\s*[-*•]\s+")
+_ISO_TS_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?\b"
+)
+_DATE_PREFIX_RE = re.compile(
+    r"^(?:published|updated|posted)\s*(?:on|at|:)?\s*[A-Za-z0-9,:/\-\s]{4,32}[-–—|:]\s*",
+    re.IGNORECASE,
+)
 _HASHTAG_RE = re.compile(r"#\w+")
 _MENTION_RE = re.compile(r"(?:^|\s)@\w+")
 _EMOJI_RE = re.compile(
@@ -17,6 +30,7 @@ _EMOJI_RE = re.compile(
 _BRACKET_NOTE_RE = re.compile(r"\[[^\]]{1,40}\]")  # like [music], [applause]
 _MULTI_PUNCT_RE = re.compile(r"([!?.,])\1{2,}")
 _NON_PRINTABLE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]")
 
 
 def strip_html(text: str) -> str:
@@ -36,7 +50,16 @@ def clean_text(text: str) -> str:
     if not text:
         return ""
     t = strip_html(text)
+    t = _ZERO_WIDTH_RE.sub("", t)
     t = _NON_PRINTABLE_RE.sub(" ", t)
+    t = _MD_LINK_RE.sub(r"\1", t)
+    t = _MD_CODE_BLOCK_RE.sub(lambda m: m.group(1) or " ", t)
+    t = _MD_HEADING_RE.sub(" ", t)
+    t = _MD_BLOCKQUOTE_RE.sub(" ", t)
+    t = _MD_BULLET_RE.sub(" ", t)
+    t = _MD_EMPH_RE.sub("", t)
+    t = _ISO_TS_RE.sub(" ", t)
+    t = _DATE_PREFIX_RE.sub("", t)
     t = _URL_RE.sub(" ", t)
     t = _HASHTAG_RE.sub(" ", t)
     t = _MENTION_RE.sub(" ", t)
