@@ -20,6 +20,8 @@ from app.models.schemas import (
     TopicSummary as TopicSummarySchema,
 )
 from app.repositories.pulse_card_repository import PulseCardRepository
+from app.repositories.source_item_repository import SourceItemRepository
+from app.utils.text_utils import headline_and_brief
 from app.services.category_service import annotate_and_filter
 from app.services.feed_diversity import mix_feed
 from app.services.outlet_registry import filter_visible_cards
@@ -32,6 +34,7 @@ router = APIRouter(prefix="/api/topics", tags=["topics"])
 
 topic_repo = TopicRepository()
 card_repo = PulseCardRepository()
+source_repo = SourceItemRepository()
 aggregation = AggregationService()
 ai = AIService()
 
@@ -104,6 +107,16 @@ def _query_lock(query: str) -> asyncio.Lock:
 _last_live_language: dict[str, str | None] = {}
 
 
+async def _with_headlines(session: AsyncSession, cards_db: list, cards: list) -> list:
+    """Fill headline/brief on DB-backed cards from their source items."""
+    rows = await source_repo.titles_and_texts(session, [c.source_item_id for c in cards_db])
+    by_card = {c.id: rows.get(c.source_item_id) for c in cards_db}
+    for card in cards:
+        title, text = by_card.get(card.id) or (None, card.quote)
+        card.headline, card.brief = headline_and_brief(title, text)
+    return cards
+
+
 async def _search_response(
     session: AsyncSession, req: SearchRequest, topic: TopicDB, summary: TopicSummaryDB, meta: dict
 ) -> SearchResponse:
@@ -125,6 +138,7 @@ async def _search_response(
         )
         for c in cards_db
     ]
+    await _with_headlines(session, cards_db, cards)
     stored = len(cards)
     visible = filter_visible_cards(cards, req.country)
     cards = annotate_and_filter(visible, req.country, req.category)
@@ -232,7 +246,7 @@ async def _stored_response(session: AsyncSession, req: SearchRequest, query: str
     topic_id = existing.id if existing else f"pending:{query.strip().lower()}"
     cards = [
         PulseCardSchema(
-            id=f"preview:{p.source}:{p.source_url}", topic=query, quote=p.quote, source=p.source,
+            id=f"preview:{p.source}:{p.source_url}", topic=query, quote=p.quote, headline=p.headline, brief=p.brief, source=p.source,
             sentiment=sent[i], theme=None, language=p.language, source_url=p.source_url,
             engagement_count=p.engagement_count, published_at=p.published_at,
             display_label=p.display_label, created_at=p.published_at or now, is_preview=True,
@@ -435,6 +449,8 @@ async def Getexplorefeed(
                         id=f"preview:{p.source}:{p.source_url}",
                         topic=p.topic,
                         quote=p.quote,
+                        headline=p.headline,
+                        brief=p.brief,
                         source=p.source,
                         sentiment="neutral",
                         theme=None,
@@ -465,6 +481,7 @@ async def Getexplorefeed(
         )
         for c in cards_db
     ]
+    await _with_headlines(session, cards_db, results)
     results.extend(preview_results)
     results = filter_visible_cards(results, country)
     results = annotate_and_filter(results, country, category)
@@ -505,6 +522,7 @@ async def Getbulkcards(
         )
         for c in cards_db
     ]
+    await _with_headlines(session, cards_db, cards)
     return annotate_and_filter(filter_visible_cards(cards, country), country, category)
 
 
@@ -539,6 +557,7 @@ async def get_cards(
         )
         for c in cards_db
     ]
+    await _with_headlines(session, cards_db, cards)
     return annotate_and_filter(filter_visible_cards(cards, country), country, category)
 
 
@@ -599,6 +618,7 @@ async def get_single_card(
         display_label=card.display_label,
         created_at=card.created_at,
     )
+    await _with_headlines(session, [card], [single])
     return annotate_and_filter([single], None)[0]
 
 

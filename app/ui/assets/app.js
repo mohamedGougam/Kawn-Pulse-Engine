@@ -283,7 +283,8 @@ function renderCards(cards) {
       ? `<span class="pill lang">${escapeHtml(langLabel(c.language))}</span>`
       : "";
     card.innerHTML = `
-      <div class="quote">“${escapeHtml(c.quote)}”</div>
+      <h3 class="headline">${escapeHtml(c.headline || c.quote)}</h3>
+      ${c.brief ? `<div><p class="brief">${escapeHtml(c.brief)}</p><button type="button" class="readMore" aria-expanded="false" hidden>Read more</button></div>` : ""}
       <div class="meta">
         <div class="metaTags">
           <span class="pill ${sentCls}">${escapeHtml(c.source)} • ${escapeHtml(c.sentiment)}${engagement}</span>
@@ -301,12 +302,37 @@ function renderCards(cards) {
 
   els.cards.querySelectorAll(".card.clickable").forEach((el) => {
     el.addEventListener("click", (e) => {
-      if (e.target.closest("a")) return;
+      if (e.target.closest("a, button")) return;
       const href = el.getAttribute("data-href");
       if (href) window.open(href, "_blank", "noopener,noreferrer");
     });
   });
+  updateReadMore();
 }
+
+// Show "Read more" only where the brief really overflows 2.5 lines.
+function updateReadMore() {
+  els.cards.querySelectorAll(".card").forEach((card) => {
+    const brief = card.querySelector(".brief");
+    const btn = card.querySelector(".readMore");
+    if (!brief || !btn || brief.classList.contains("open") || !brief.clientHeight) return;
+    const overflows = brief.scrollHeight > brief.clientHeight + 1;
+    btn.hidden = !overflows;
+    brief.classList.toggle("fade", overflows);
+  });
+}
+
+els.cards.addEventListener("click", (e) => {
+  const btn = e.target.closest(".readMore");
+  if (!btn) return;
+  const brief = btn.previousElementSibling;
+  const open = brief.classList.toggle("open");
+  brief.classList.remove("fade");
+  btn.textContent = open ? "Read less" : "Read more";
+  btn.setAttribute("aria-expanded", String(open));
+  if (!open) updateReadMore();
+});
+window.addEventListener("resize", updateReadMore);
 
 function renderSummary(resp) {
   els.summary.classList.remove("hidden");

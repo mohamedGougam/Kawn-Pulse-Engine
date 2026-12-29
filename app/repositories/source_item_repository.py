@@ -73,6 +73,14 @@ class SourceItemRepository:
         await session.commit()
         return inserted
 
+    async def titles_and_texts(self, session: AsyncSession, ids: list[str]) -> dict[str, tuple]:
+        if not ids:
+            return {}
+        res = await session.execute(
+            select(SourceItem.id, SourceItem.title, SourceItem.text).where(SourceItem.id.in_(ids))
+        )
+        return {row[0]: (row[1], row[2]) for row in res.all()}
+
     async def list_for_topic(self, session: AsyncSession, topic_id: str, *, limit: int = 500) -> list[SourceItem]:
         res = await session.execute(
             select(SourceItem).where(SourceItem.topic_id == topic_id).order_by(SourceItem.created_at.desc()).limit(limit)

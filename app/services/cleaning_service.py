@@ -3,7 +3,6 @@ from __future__ import annotations
 from app.services.normalization_service import NormalizedItem
 from app.utils.lang_utils import detect_language
 from app.utils.text_utils import (
-    best_sentence,
     clean_text,
     content_fingerprint,
     is_low_quality,
@@ -29,17 +28,11 @@ class CleaningService:
                 else:
                     continue
 
-            text = best_sentence(text, max_len=240)
-            if not text:
-                if title_clean and not is_low_quality(title_clean, min_len=12, min_words=2):
-                    text = title_clean
-                else:
-                    continue
-
             if is_low_quality(text, min_len=12, min_words=2):
                 continue
 
-            text = trim_text(text, max_len=240)
+            # Keep the article text (not one picked sentence): it is the card brief.
+            text = trim_text(text, max_len=600)
 
             fp = content_fingerprint(it.source, it.source_url, text)
             if fp in seen:

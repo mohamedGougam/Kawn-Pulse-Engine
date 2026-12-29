@@ -52,6 +52,8 @@ class PulseCard(BaseModel):
     id: str
     topic: str
     quote: str
+    headline: str = ""
+    brief: str = ""
     source: str
     sentiment: SentimentLabel
     theme: Optional[str] = None

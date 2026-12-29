@@ -67,7 +67,7 @@ from app.database import get_session
 from app.services.refresh_gate import RefreshBusy, gate  # noqa: F401  (RefreshBusy re-exported for callers)
 from app.storage.object_store import ObjectStoreUnavailable, object_store
 from app.utils.date_utils import parse_datetime
-from app.utils.text_utils import best_sentence, clean_text, is_low_quality, trim_text
+from app.utils.text_utils import best_sentence, clean_text, headline_and_brief, is_low_quality, trim_text
 
 
 logger = logging.getLogger("kawn.aggregation")
@@ -114,6 +114,8 @@ class PreviewCard:
     mistake it for real sentiment."""
     topic: str
     quote: str
+    headline: str
+    brief: str
     source: str
     source_url: str
     display_label: str
@@ -590,7 +592,7 @@ class AggregationService:
             news_outlet_names=_NEWS_OUTLET_NAMES,
         )
         all_items = _balance_by_source(raw_pool, per_source_cap=settings.max_source_items_per_connector)
-        ai_texts = [(i.text or i.title or "") for i in all_items if (i.text or i.title)]
+        ai_texts = [trim_text(i.text or i.title or "", max_len=240) for i in all_items if (i.text or i.title)]
 
         # analyze_topic runs real model inference (sentiment over up to 60
         # texts, summarization over up to 40) when the transformers models
@@ -794,8 +796,11 @@ class AggregationService:
 
             quote = trim_text(quote, max_len=220)
 
+            headline, brief = headline_and_brief(it.title, it.text)
             drafts.append(
                 PreviewCard(
+                    headline=headline,
+                    brief=brief,
                     topic=topic_query,
                     quote=quote,
                     source=it.source,

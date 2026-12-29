@@ -309,10 +309,36 @@ button.sourceRow.disabled:hover{ border-color: rgba(255,255,255,.12); background
 }
 .action:hover{ filter: brightness(1.08) }
 .action .arrow{ font-size: 13px; }
-.quote{
+.headline{
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.brief{
+  margin: 0;
   font-size: 14px;
   line-height: 1.5;
-  color: rgba(234,240,255,.93);
+  max-height: 3.75em; /* 2.5 lines x 1.5 */
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: rgba(234,240,255,.85);
+}
+.brief.fade{
+  -webkit-mask-image: linear-gradient(180deg, #000 60%, transparent);
+  mask-image: linear-gradient(180deg, #000 60%, transparent);
+}
+.brief.open{max-height: none}
+.readMore{
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #9d85ff;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
 }
 .meta{
   display:flex;

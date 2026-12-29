@@ -172,3 +172,34 @@ def topic_matches(topic: str, text: str, *, min_token_ratio: float = 0.5) -> boo
         return hits == 1
 
     return (hits / len(topic_tokens)) >= min_token_ratio
+
+
+def trim_words(text: str, *, max_len: int) -> str:
+    """Like trim_text, but never cuts through the middle of a word."""
+    t = normalize_ws(text)
+    if len(t) <= max_len:
+        return t
+    cut = t[:max_len]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,;:-") + "…"
+
+
+def headline_and_brief(title: str | None, text: str | None) -> tuple[str, str]:
+    """The one rule for what a card shows. Deterministic, no AI.
+
+    Headline: the source title, else the first sentence of the text.
+    Brief: the source text, without repeating the headline. May be empty
+    (some sources only give a title).
+    """
+    head = clean_text(title or "")
+    body = clean_text(text or "")
+    if not head:
+        first, _, rest = body.partition(". ")
+        if rest and len(first) <= 110:
+            return first, trim_words(rest, max_len=600)
+        head = trim_words(body, max_len=90)
+        return head, "" if head == body else trim_words(body, max_len=600)
+    if body.lower().startswith(head.lower()):
+        body = body[len(head):].lstrip(" .:-–—|")
+    return trim_words(head, max_len=140), trim_words(body, max_len=600)
