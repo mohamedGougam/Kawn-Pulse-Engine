@@ -6,13 +6,12 @@ import logging
 import time
 import urllib.parse
 
-import httpx
-
 from app.config import settings
 from app.connectors.base import NormalizedRawItem
 from app.streaming.reddit_stream import buffer as firehose_buffer
 from app.streaming.watchlist import watchlist
 from app.utils.date_utils import utcnow
+from app.utils.http_client import use_http_client
 from app.utils.text_utils import normalize_ws
 
 logger = logging.getLogger("kawn.connectors.reddit")
@@ -112,7 +111,7 @@ class RedditConnector:
             "User-Agent": settings.reddit_user_agent,
         }
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with use_http_client(timeout=12.0) as client:
             resp = await client.get(url, headers=headers)
 
         if resp.status_code == 401:
@@ -167,7 +166,7 @@ async def _get_token(*, force_refresh: bool = False) -> str | None:
         }
         data = {"grant_type": "client_credentials"}
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with use_http_client(timeout=12.0) as client:
             try:
                 resp = await client.post("https://www.reddit.com/api/v1/access_token", headers=headers, data=data)
                 resp.raise_for_status()

@@ -59,9 +59,13 @@ class PulseCardRepository:
         topic_ids: list[str],
         *,
         limit_per_topic: int = 5,
+        offset_per_topic: int = 0,
     ) -> list[PulseCard]:
         from sqlalchemy import func
         from sqlalchemy.orm import aliased
+
+        offset = max(0, int(offset_per_topic))
+        limit = max(1, int(limit_per_topic))
 
         subq = (
             select(
@@ -78,7 +82,7 @@ class PulseCardRepository:
         card_alias = aliased(PulseCard, subq)
         res = await session.execute(
             select(card_alias)
-            .where(subq.c.rn <= limit_per_topic)
+            .where(subq.c.rn > offset, subq.c.rn <= offset + limit)
         )
         return list(res.scalars().all())
 

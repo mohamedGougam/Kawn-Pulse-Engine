@@ -8,6 +8,7 @@ import httpx
 from app.config import settings
 from app.connectors.base import NormalizedRawItem
 from app.utils.date_utils import parse_datetime
+from app.utils.http_client import use_http_client
 from app.utils.http_errors import QUOTA_EXCEEDED, ConnectorUnavailable, describe_error
 from app.utils.text_utils import normalize_ws
 
@@ -106,7 +107,7 @@ class YouTubeConnector:
         # The key goes in a header, not the query string: httpx puts the full
         # URL in its error messages, so a key in the URL ended up in the logs
         # on every failed call.
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with use_http_client(timeout=12.0) as client:
             resp = await client.get(_SEARCH_URL, params=params, headers={"x-goog-api-key": settings.youtube_api_key})
             try:
                 resp.raise_for_status()

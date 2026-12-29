@@ -86,7 +86,7 @@ class Settings(BaseSettings):
     # routinely ran past 3s and got cancelled outright by asyncio.wait_for,
     # leaving only the single lightweight Lemmy endpoint reliably finishing
     # in time. Can still be overridden via CONNECTOR_TIMEOUT_SECONDS.
-    connector_timeout_seconds: float = 8.0
+    connector_timeout_seconds: float = 5.0
     # Repeat searches: if the topic already has cards, answer from the database
     # immediately instead of running a 15-source live refresh (8-10s). Results
     # older than search_cache_fresh_seconds are still returned at once and are
@@ -99,12 +99,12 @@ class Settings(BaseSettings):
     # backup files), flagged meta.pending_refresh=true. If nothing is stored for
     # the topic yet, the request keeps waiting for the live result. 0 disables
     # the cutoff (always wait for live).
-    search_return_deadline_seconds: float = 8.0
+    search_return_deadline_seconds: float = 5.0
     # Explore feed: all cold-subject R2 previews run in parallel; whatever is
     # ready after this many seconds is returned, the rest is dropped (the
     # background refresh fills those subjects for the next load).
-    explore_preview_budget_seconds: float = 4.0
-    explore_preview_concurrency: int = 4
+    explore_preview_budget_seconds: float = 3.0
+    explore_preview_concurrency: int = 6
     search_cache_fresh_seconds: int = 3600
     # Circuit breaker: after this many consecutive failures (timeouts count) a
     # source is skipped for connector_breaker_cooldown_seconds, so a dead or
@@ -114,30 +114,19 @@ class Settings(BaseSettings):
     connector_breaker_cooldown_seconds: float = 300.0
     # Overall budget for a live/search-triggered refresh. Once this elapses,
     # aggregation returns whatever connectors have finished instead of waiting
-    # for stragglers. Kept at roughly 1.25x connector_timeout_seconds as a
-    # backstop for event-loop scheduling delays, not because any connector
-    # should legitimately take this long. Can be overridden via
-    # SEARCH_FETCH_BUDGET_SECONDS.
-    search_fetch_budget_seconds: float = 10.0
+    # for stragglers.
+    search_fetch_budget_seconds: float = 6.5
 
     # Search latency: don't make everyone wait for the slowest source.
     # Once this many DIFFERENT sources have returned results, the search only
     # waits search_straggler_grace_seconds more for the rest, then answers with
     # what it has (a source that missed the window is backfilled from its R2
-    # cache like any other empty source). Without this a search always waited for
-    # its slowest connector (News / GDELT regularly take 6-8s) even when a dozen
-    # others had answered in under a second. 0 disables the early exit.
-    search_early_exit_min_sources: int = 5
-    search_straggler_grace_seconds: float = 2.0
+    # cache like any other empty source).
+    search_early_exit_min_sources: int = 4
+    search_straggler_grace_seconds: float = 1.5
 
-    # Per-source read timeout against the R2 heavy-fetch cache. These reads
-    # run in parallel with the live fetch wave (not after it), so this only
-    # needs to be generous enough that a slow R2 read doesn't itself become
-    # the bottleneck — it does not add to the live-fetch budget above.
-    # Shortened from 4.0 so a slow cache read doesn't sit around after the
-    # (now-faster) live fetch has already come back — a fast miss here just
-    # means that source shows up in missing_sources instead of cached_sources.
-    heavy_cache_read_timeout_seconds: float = 2.0
+    # Per-source read timeout against the R2 heavy-fetch cache.
+    heavy_cache_read_timeout_seconds: float = 1.5
 
     # Start the R2 cache reads for the slower sources (everything except the
     # fast tier) at the same moment as the live fetch, and overlap the Neon
@@ -185,7 +174,7 @@ class Settings(BaseSettings):
     # fetches results that are thrown away.
     gdelt_timespan: str = "7d"
     gdelt_min_interval_seconds: float = 5.5
-    gdelt_max_wait_seconds: float = 6.0
+    gdelt_max_wait_seconds: float = 3.5
     gdelt_cache_ttl_seconds: int = 1800
     # Language filter applied when the request doesn't name one, so an
     # English-language user isn't shown Arabic/Chinese headlines they can't
@@ -211,7 +200,8 @@ class Settings(BaseSettings):
     # (it used to be all-or-nothing: one slow feed cancelled the whole source at
     # connector_timeout_seconds and returned NOTHING). Keep it below
     # connector_timeout_seconds.
-    news_feed_deadline_seconds: float = 5.0
+    news_feed_deadline_seconds: float = 3.5
+    news_static_feed_cache_ttl_seconds: int = 300
 
     news_rss_feeds: str = "https://news.google.com/rss/search?q={query}"
 
@@ -235,7 +225,6 @@ class Settings(BaseSettings):
         "http://rss.cnn.com/rss/edition_world.rss,"
         "https://rss.nytimes.com/services/xml/rss/nyt/World.xml,"
         "https://www.aljazeera.com/xml/rss/all.xml,"
-        "https://english.alarabiya.net/feed/flipboard/en.xml,"
         "https://feeds.feedburner.com/euronews/en/home/"
     )
     reuters_rss_workaround_template: str = "https://news.google.com/rss/search?q={query}+site:reuters.com"
@@ -282,15 +271,16 @@ class Settings(BaseSettings):
 
     producthunt_access_token: str | None = None
     discourse_instance_url: str = "https://meta.discourse.org"
-    peertube_instance_url: str = "https://framatube.org"
+    peertube_instance_url: str = "https://sepiasearch.org"
     lemmy_instance_url: str = "https://lemmy.world"
     mastodon_instance_url: str = "https://mastodon.social"
+    mastodon_extra_instances: str = "https://fosstodon.org,https://mas.to"
 
     enable_mock_data: bool = True
 
     # Pipeline sizing
     max_source_items_per_connector: int = 35
-    pulse_cards_per_topic: int = 20
+    pulse_cards_per_topic: int = 36
 
     # Background worker (scheduler / cron-tick) tuning. A single topic
     # refresh now fires every connector concurrently (no per-connector cap
@@ -300,10 +290,8 @@ class Settings(BaseSettings):
     background_worker_concurrency: int = 2
     # How many topics get refreshed per scheduler/cron-tick pass, taken from
     # the top of the priority-scored candidate list (see
-    # SchedulerService._priority_score). Deliberately not "all of them" —
-    # with real connector + AI latency per topic, an unbounded pass can run
-    # long enough to overlap the next tick even with the tick-lock in place.
-    background_batch_size: int = 6
+    # SchedulerService._priority_score).
+    background_batch_size: int = 10
 
     # --- Memory protection (Render's free instance has 512 MB) -------------
     # How many topic refreshes may run at once. Each one fans out to every
@@ -336,11 +324,10 @@ class Settings(BaseSettings):
     # cannot put the service into a restart loop.
     memory_recycle_min_uptime_seconds: float = 600.0
 
-    # Retention window for stored source items. Was 31 days, which let each
-    # topic's rows pile up for a full month before any pruning caught up.
-    # Cards only draw ~35 items per source, so 14 days is plenty. Override
-    # with SOURCE_FRESHNESS_DAYS.
-    source_freshness_days: int = 14
+    # Retention window for stored source items. 30 days keeps recent social
+    # discussions (Lemmy, HackerNews, PeerTube, Discourse) alongside news while
+    # still bounding DB growth. Override with SOURCE_FRESHNESS_DAYS.
+    source_freshness_days: int = 30
 
 
     # AI
@@ -381,6 +368,11 @@ class Settings(BaseSettings):
 
     def major_outlet_feeds(self) -> list[str]:
         return [s.strip() for s in self.major_outlet_rss_feeds.split(",") if s.strip()]
+
+    def mastodon_instances(self) -> list[str]:
+        primary = self.mastodon_instance_url.strip().rstrip("/")
+        extras = [s.strip().rstrip("/") for s in self.mastodon_extra_instances.split(",") if s.strip()]
+        return list(dict.fromkeys([primary, *extras])) if primary else extras
 
     def reddit_stream_subreddit_list(self) -> list[str]:
         return [s.strip() for s in self.reddit_stream_subreddits.split(",") if s.strip()] or ["all"]

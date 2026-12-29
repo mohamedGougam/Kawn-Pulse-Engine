@@ -20,6 +20,7 @@ from app.services.scheduler_service import SchedulerService
 from app.storage.object_store import object_store
 from app.streaming.bluesky_firehose import bluesky_firehose_service
 from app.streaming.reddit_stream import reddit_stream_service
+from app.utils.http_client import close_http_clients
 from pathlib import Path
 
 
@@ -50,6 +51,7 @@ async def lifespan(app: FastAPI):
     await bluesky_firehose_service.shutdown()
     await reddit_stream_service.shutdown()
     await object_store.close()
+    await close_http_clients()
 
 
 app = FastAPI(

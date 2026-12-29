@@ -28,8 +28,14 @@ def _to_async_url(url: str) -> str:
     return url
 
 
-# Neon/Postgres is opt-in: without USE_POSTGRES=true the app uses SQLite.
-_effective_db_url = settings.database_url if settings.use_postgres else "sqlite:///./kawn_pulse.db"
+# Neon/Postgres is opt-in: without USE_POSTGRES=true, any non-SQLite DATABASE_URL
+# falls back to local SQLite; explicit sqlite:/// URLs (like tests/conftest.py)
+# are still honored.
+_effective_db_url = (
+    settings.database_url
+    if (settings.use_postgres or settings.database_url.startswith("sqlite"))
+    else "sqlite:///./kawn_pulse.db"
+)
 ASYNC_DATABASE_URL = _to_async_url(_effective_db_url)
 IS_SQLITE = ASYNC_DATABASE_URL.startswith("sqlite")
 

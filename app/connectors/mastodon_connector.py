@@ -4,11 +4,10 @@ import asyncio
 import re
 import urllib.parse
 
-import httpx
-
 from app.config import settings
 from app.connectors.base import NormalizedRawItem
 from app.utils.date_utils import parse_datetime
+from app.utils.http_client import use_http_client
 from app.utils.text_utils import normalize_ws, significant_tokens, topic_matches
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -89,15 +88,16 @@ class MastodonConnector:
         return not settings.enable_mock_data
 
     async def fetch(self, topic: str, *, limit: int, language: str | None = None) -> list[NormalizedRawItem]:
-        instance = settings.mastodon_instance_url.rstrip("/")
+        instances = settings.mastodon_instances()
         exact_tag, keyword_tags = candidate_hashtags(topic)
         tags = ([exact_tag] if exact_tag else []) + keyword_tags
-        if not tags:
+        if not tags or not instances:
             return []
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        jobs = [(instance, tag) for instance in instances for tag in tags]
+        async with use_http_client(timeout=12.0) as client:
             results = await asyncio.gather(
-                *(self._fetch_tag(client, instance, tag, limit) for tag in tags),
+                *(self._fetch_tag(client, instance, tag, limit) for instance, tag in jobs),
                 return_exceptions=True,
             )
 
@@ -108,7 +108,7 @@ class MastodonConnector:
 
         items: list[NormalizedRawItem] = []
         seen: set[str] = set()
-        for tag, statuses in zip(tags, results):
+        for (_instance, tag), statuses in zip(jobs, results):
             if isinstance(statuses, BaseException):
                 continue
             for status in statuses:
@@ -119,11 +119,13 @@ class MastodonConnector:
                     continue
                 seen.add(item.source_url)
                 items.append(item)
+                if len(items) >= limit:
+                    return items[:limit]
 
         return items[:limit]
 
     @staticmethod
-    async def _fetch_tag(client: httpx.AsyncClient, instance: str, tag: str, limit: int) -> list[dict]:
+    async def _fetch_tag(client, instance: str, tag: str, limit: int) -> list[dict]:
         url = f"{instance}/api/v1/timelines/tag/{urllib.parse.quote(tag)}"
         resp = await client.get(
             url,

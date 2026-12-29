@@ -22,7 +22,14 @@ from app.models.schemas import (
 from app.repositories.pulse_card_repository import PulseCardRepository
 from app.repositories.source_item_repository import SourceItemRepository
 from app.utils.text_utils import headline_and_brief
-from app.services.category_service import annotate_and_filter
+from app.services.category_service import (
+    CATEGORY_NEWSLETTER,
+    CATEGORY_OTHER,
+    CATEGORY_SOCIAL,
+    TAB_ALL,
+    annotate_and_filter,
+    normalize_tab,
+)
 from app.services.feed_diversity import mix_feed
 from app.services.outlet_registry import filter_visible_cards
 from app.repositories.topic_repository import TopicRepository
@@ -120,7 +127,7 @@ async def _with_headlines(session: AsyncSession, cards_db: list, cards: list) ->
 async def _search_response(
     session: AsyncSession, req: SearchRequest, topic: TopicDB, summary: TopicSummaryDB, meta: dict
 ) -> SearchResponse:
-    cards_db = await card_repo.list_for_topic(session, topic.id, page=1, page_size=50)
+    cards_db = await card_repo.list_for_topic(session, topic.id, page=1, page_size=60)
     cards = [
         PulseCardSchema(
             id=c.id,
@@ -380,6 +387,8 @@ from pydantic import BaseModel
 
 class Bulkcardsrequest(BaseModel):
     topic_ids: list[str]
+    page: int = 1
+    limit_per_topic: int = 5
 
 
 async def Backgroundrefresh(query: str):
@@ -391,11 +400,80 @@ async def Backgroundrefresh(query: str):
     await aggregation.refresh_in_background(query)
 
 
+def _balance_explore_cards_per_topic(
+    cards: list[PulseCardSchema],
+    tab: str,
+    page: int = 1,
+) -> list[PulseCardSchema]:
+    """Keep a rich, balanced page of cards per topic in Explore.
+
+    Without per-category quotas on tab=="all", high-volume sources (News,
+    Wikipedia) take every per-topic slot and leave Social media / Newsletters
+    with only a handful of cards across the whole feed. Paginating after
+    category balancing lets pull-up load-more reveal deeper unseen cards per
+    topic without repeating page 1.
+    """
+    by_topic: dict[str, list[PulseCardSchema]] = {}
+    for c in cards:
+        by_topic.setdefault(c.topic, []).append(c)
+
+    page = max(1, page)
+    selected: list[PulseCardSchema] = []
+    if tab != TAB_ALL:
+        per_topic = 12
+        start = (page - 1) * per_topic
+        end = start + per_topic
+        for topic_cards in by_topic.values():
+            selected.extend(topic_cards[start:end])
+        return selected
+
+    per_topic_all = 14
+    start = (page - 1) * per_topic_all
+    end = start + per_topic_all
+
+    for topic_cards in by_topic.values():
+        newsletters = [c for c in topic_cards if c.category == CATEGORY_NEWSLETTER]
+        socials = [c for c in topic_cards if c.category == CATEGORY_SOCIAL]
+        others = [c for c in topic_cards if c.category == CATEGORY_OTHER]
+
+        ordered: list[PulseCardSchema] = []
+        n_idx = s_idx = o_idx = 0
+        # Build 14-card balanced rounds (6 newsletters, 6 socials, 2 others),
+        # filling remaining room in each round from leftover pools.
+        while n_idx < len(newsletters) or s_idx < len(socials) or o_idx < len(others):
+            round_items: list[PulseCardSchema] = []
+            round_items.extend(newsletters[n_idx : n_idx + 6])
+            n_idx = min(len(newsletters), n_idx + 6)
+            round_items.extend(socials[s_idx : s_idx + 6])
+            s_idx = min(len(socials), s_idx + 6)
+            round_items.extend(others[o_idx : o_idx + 2])
+            o_idx = min(len(others), o_idx + 2)
+
+            while len(round_items) < per_topic_all:
+                if s_idx < len(socials):
+                    round_items.append(socials[s_idx])
+                    s_idx += 1
+                elif n_idx < len(newsletters):
+                    round_items.append(newsletters[n_idx])
+                    n_idx += 1
+                elif o_idx < len(others):
+                    round_items.append(others[o_idx])
+                    o_idx += 1
+                else:
+                    break
+            ordered.extend(round_items)
+
+        selected.extend(ordered[start:end])
+
+    return selected
+
+
 @router.get("/explore-feed", response_model=list[PulseCardSchema])
 async def Getexplorefeed(
     background_tasks: BackgroundTasks,
     country: str | None = Query(default=None, max_length=2),
     category: str | None = Query(default=None, max_length=20, description="all | near_you | newsletters | social_media"),
+    page: int = Query(default=1, ge=1),
     session: AsyncSession = Depends(_session_dep)
 ) -> list[PulseCardSchema]:
     from app.config import settings
@@ -413,26 +491,32 @@ async def Getexplorefeed(
     topic_map = {t.id: t.query for t in topics_db}
     topic_ids = list(topic_map.keys())
 
-    cards_db = await card_repo.Listcardsformultipletopics(session, topic_ids, limit_per_topic=8)
+    # Pull enough cards per topic so category filtering & multi-page load-more
+    # both have deep pools without issuing extra queries.
+    fetch_limit_per_topic = min(120, max(32, page * 32))
+    cards_db = await card_repo.Listcardsformultipletopics(
+        session,
+        topic_ids,
+        limit_per_topic=fetch_limit_per_topic,
+    )
 
     # A subject with no cards at all is "cold" (same rule as the old per-subject
     # count == 0 check, derived from the query above instead of N more queries).
     topics_with_cards = {c.topic_id for c in cards_db}
     cold_start_subjects = [t.query for t in topics_db if t.id not in topics_with_cards]
-    for sub in cold_start_subjects:
-        background_tasks.add_task(Backgroundrefresh, sub)
+    if page == 1:
+        for sub in cold_start_subjects:
+            background_tasks.add_task(Backgroundrefresh, sub)
 
-    # Cold-start instant paint from the R2 cache. All cold subjects run in
-    # PARALLEL (bounded concurrency) under one overall time budget; before,
-    # they ran one after another and each could wait the full R2 read timeout.
+    # Cold-start instant paint from the R2 cache on page 1.
     preview_results: list[PulseCardSchema] = []
-    if cold_start_subjects:
+    if page == 1 and cold_start_subjects:
         sem = asyncio.Semaphore(max(1, settings.explore_preview_concurrency))
 
         async def _preview(sub: str):
             async with sem:
                 try:
-                    return await aggregation.build_cache_preview_cards(sub, max_cards=8)
+                    return await aggregation.build_cache_preview_cards(sub, max_cards=16)
                 except Exception:
                     return []
 
@@ -485,8 +569,8 @@ async def Getexplorefeed(
     results.extend(preview_results)
     results = filter_visible_cards(results, country)
     results = annotate_and_filter(results, country, category)
-    # Mix AFTER the tab filter so every tab is varied on its own, not just "All".
-    # Replaces a plain random.shuffle, which let one source fill the feed.
+    results = _balance_explore_cards_per_topic(results, normalize_tab(category), page=page)
+    # Mix AFTER the tab filter and per-topic balance so every tab is varied.
     return mix_feed(results)
 
 
@@ -503,7 +587,14 @@ async def Getbulkcards(
     topics_db = await topic_repo.get_by_ids(session, list(req.topic_ids))  # one query, not one per id
 
     topic_map = {t.id: t.query for t in topics_db}
-    cards_db = await card_repo.Listcardsformultipletopics(session, req.topic_ids, limit_per_topic=5)
+    limit = min(30, max(1, req.limit_per_topic))
+    offset = (max(1, req.page) - 1) * limit
+    cards_db = await card_repo.Listcardsformultipletopics(
+        session,
+        req.topic_ids,
+        limit_per_topic=limit,
+        offset_per_topic=offset,
+    )
 
     cards = [
         PulseCardSchema(

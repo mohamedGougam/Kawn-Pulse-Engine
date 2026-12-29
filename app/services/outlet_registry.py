@@ -75,12 +75,51 @@ _GLOBAL_OUTLET_DOMAINS: dict[str, tuple[str, ...]] = {
     "Al Arabiya": ("alarabiya.net",),
     "Euronews": ("euronews.com",),
     "Reuters": ("reuters.com",),
+    "Substack": ("substack.com",),
+    "Medium": ("medium.com",),
+    "Beehiiv": ("beehiiv.com",),
+    "Ghost": ("ghost.io",),
+    "TechCrunch": ("techcrunch.com",),
+    "The Verge": ("theverge.com",),
+    "Wired": ("wired.com",),
+    "Bloomberg": ("bloomberg.com",),
+    "Forbes": ("forbes.com",),
+    "The Guardian": ("theguardian.com",),
+    "The Washington Post": ("washingtonpost.com",),
+    "CNBC": ("cnbc.com",),
+    "Axios": ("axios.com",),
+    "Ars Technica": ("arstechnica.com",),
+    "MIT Technology Review": ("technologyreview.com",),
+    "Nature": ("nature.com",),
+    "ScienceDaily": ("sciencedaily.com",),
+    "AP News": ("apnews.com",),
+    "NPR": ("npr.org",),
+    "Financial Times": ("ft.com",),
+    "WSJ": ("wsj.com",),
 }
 
 OUTLET_SCOPES: dict[str, OutletScope] = {
     **{name: OutletScope(GLOBAL) for name in _GLOBAL_OUTLET_DOMAINS},
     **{f.name: OutletScope(REGIONAL, f.countries) for f in REGIONAL_OUTLET_FEEDS},
 }
+
+_OUTLET_BY_LOWER_NAME: dict[str, str] = {name.lower(): name for name in OUTLET_SCOPES}
+_OUTLET_BY_LOWER_NAME.update({
+    "bbc news": "BBC",
+    "new york times": "NYT",
+    "the new york times": "NYT",
+    "washington post": "The Washington Post",
+    "wall street journal": "WSJ",
+    "the wall street journal": "WSJ",
+    "associated press": "AP News",
+})
+
+
+def canonical_outlet_name(name: str | None) -> str | None:
+    """Resolve a publisher name case-insensitively to its OUTLET_SCOPES key."""
+    if not name:
+        return None
+    return _OUTLET_BY_LOWER_NAME.get(name.strip().lower())
 
 
 def regional_outlet_feeds() -> list[OutletFeed]:
@@ -90,8 +129,9 @@ def regional_outlet_feeds() -> list[OutletFeed]:
 
 def news_outlet_names() -> set[str]:
     """Lower-cased display names that belong to the shared "News" family for
-    per-source capping and round-robin (see pulse_card_service)."""
-    return {"news"} | {n.lower() for n in OUTLET_SCOPES}
+    per-source capping and round-robin (see pulse_card_service). Substack and
+    Medium are fetched by NewsletterRssConnector so they keep their own family."""
+    return ({"news"} | {n.lower() for n in OUTLET_SCOPES}) - {"substack", "medium"}
 
 
 def outlet_name_for_feed_url(feed_url: str) -> str | None:

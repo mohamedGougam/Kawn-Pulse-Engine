@@ -19,7 +19,7 @@ services:
       - key: MALLOC_ARENA_MAX
         value: "2"
       - key: SOURCE_FRESHNESS_DAYS
-        value: "14"
+        value: "30"
       - key: ENABLE_MOCK_DATA
         value: "false"
       # Free web services have no persistent disk — /tmp is wiped on every
